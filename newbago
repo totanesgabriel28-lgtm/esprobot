@@ -1,0 +1,768 @@
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESP32Servo.h>
+
+// =====================================
+// WIFI SETTINGS
+// =====================================
+const char* ssid = "ESP32_ROBOT";
+const char* password = "robot1234";
+
+WebServer server(80);
+
+// =====================================
+// IR SENSOR PINS
+// =====================================
+#define LEFT_IR 34
+#define RIGHT_IR 35
+
+#define BLACK LOW
+
+// =====================================
+// ULTRASONIC SENSOR PINS
+// =====================================
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+
+// =====================================
+// SERVO MOTOR
+// =====================================
+#define SERVO_PIN 19
+
+Servo scanner;
+
+int servoAngle = 90;
+
+// =====================================
+// L298N MOTOR DRIVER PINS
+// =====================================
+#define IN1 26
+#define IN2 27
+#define IN3 14
+#define IN4 12
+
+#define ENA 25
+#define ENB 13
+
+// =====================================
+// ROBOT SETTINGS
+// =====================================
+int motorSpeed = 150;
+int turnSpeed = 150;
+
+const int obstacleDistance = 15;
+
+// =====================================
+// ROBOT VARIABLES
+// =====================================
+String robotMode = "AUTO";
+char manualCommand = 'S';
+
+int distance = -1;
+int leftSensor = HIGH;
+int rightSensor = HIGH;
+
+bool obstacleDetected = false;
+
+unsigned long lastSensorRead = 0;
+unsigned long lastManualCommand = 0;
+
+const unsigned long manualTimeout = 700;
+
+// =====================================
+// MOTOR CONTROL
+// =====================================
+
+void moveForward() {
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+  analogWrite(ENA, motorSpeed);
+  analogWrite(ENB, motorSpeed);
+}
+
+void moveBackward() {
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+
+  analogWrite(ENA, motorSpeed);
+  analogWrite(ENB, motorSpeed);
+}
+
+void turnLeft() {
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+  analogWrite(ENA, turnSpeed);
+  analogWrite(ENB, turnSpeed);
+}
+
+void turnRight() {
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+
+  analogWrite(ENA, turnSpeed);
+  analogWrite(ENB, turnSpeed);
+}
+
+void stopMotors() {
+  analogWrite(ENA, 0);
+  analogWrite(ENB, 0);
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+}
+
+// =====================================
+// ULTRASONIC DISTANCE
+// =====================================
+
+int getDistance() {
+
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000);
+
+  if (duration == 0) {
+    return -1;
+  }
+
+  return (int)(duration * 0.0343 / 2.0);
+}
+
+// =====================================
+// SERVO CONTROL
+// =====================================
+
+void setServo(int angle) {
+
+  servoAngle = constrain(angle, 0, 180);
+
+  scanner.write(servoAngle);
+}
+
+// =====================================
+// SENSOR MONITORING
+// =====================================
+
+void updateSensors() {
+
+  if (millis() - lastSensorRead >= 120) {
+
+    lastSensorRead = millis();
+
+    distance = getDistance();
+
+    leftSensor = digitalRead(LEFT_IR);
+    rightSensor = digitalRead(RIGHT_IR);
+
+    obstacleDetected =
+      (distance > 0 && distance <= obstacleDistance);
+  }
+}
+
+// =====================================
+// OBSTACLE AVOIDANCE
+// =====================================
+
+void waitAndMonitor(unsigned long duration) {
+
+  unsigned long startTime = millis();
+
+  while (millis() - startTime < duration) {
+    server.handleClient();
+    delay(2);
+  }
+}
+
+int scanDirection(int angle) {
+
+  setServo(angle);
+
+  waitAndMonitor(450);
+
+  return getDistance();
+}
+
+void avoidObstacle() {
+
+  stopMotors();
+
+  waitAndMonitor(250);
+
+  // Scan left
+  int leftDistance = scanDirection(150);
+
+  // Scan right
+  int rightDistance = scanDirection(30);
+
+  // Return sensor to front
+  setServo(90);
+
+  waitAndMonitor(250);
+
+  // Reverse
+  moveBackward();
+
+  waitAndMonitor(350);
+
+  stopMotors();
+
+  waitAndMonitor(200);
+
+  // Choose the clearer direction
+  if (leftDistance > rightDistance &&
+      leftDistance > obstacleDistance) {
+
+    turnLeft();
+    waitAndMonitor(550);
+
+  }
+  else if (rightDistance > obstacleDistance) {
+
+    turnRight();
+    waitAndMonitor(550);
+
+  }
+  else {
+
+    stopMotors();
+    return;
+  }
+
+  stopMotors();
+
+  waitAndMonitor(200);
+
+  setServo(90);
+}
+
+// =====================================
+// AUTOMATIC LINE FOLLOWING
+// =====================================
+
+void automaticMode() {
+
+  if (obstacleDetected) {
+
+    Serial.println("OBSTACLE DETECTED");
+
+    avoidObstacle();
+
+    return;
+  }
+
+  bool leftBlack = (leftSensor == BLACK);
+  bool rightBlack = (rightSensor == BLACK);
+
+  if (leftBlack && rightBlack) {
+
+    moveForward();
+
+  }
+
+  else if (leftBlack && !rightBlack) {
+
+    turnLeft();
+
+  }
+
+  else if (!leftBlack && rightBlack) {
+
+    turnRight();
+
+  }
+
+  else {
+
+    stopMotors();
+
+  }
+}
+
+// =====================================
+// MANUAL CONTROL
+// =====================================
+
+void manualMode() {
+
+  // Stop if phone connection/commands are lost
+  if (millis() - lastManualCommand > manualTimeout) {
+
+    manualCommand = 'S';
+    stopMotors();
+
+    return;
+  }
+
+  // Safety stop when an obstacle is directly ahead
+  if (manualCommand == 'F' && obstacleDetected) {
+
+    stopMotors();
+
+    return;
+  }
+
+  switch (manualCommand) {
+
+    case 'F':
+      moveForward();
+      break;
+
+    case 'B':
+      moveBackward();
+      break;
+
+    case 'L':
+      turnLeft();
+      break;
+
+    case 'R':
+      turnRight();
+      break;
+
+    default:
+      stopMotors();
+      break;
+  }
+}
+
+// =====================================
+// WEBPAGE
+// =====================================
+
+const char webpage[] PROGMEM = R"rawliteral(
+
+<!DOCTYPE html>
+<html>
+<head>
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>ESP32 Robot Control</title>
+
+<style>
+
+body {
+  font-family: Arial;
+  text-align: center;
+  background: #eef2f7;
+  margin: 0;
+  padding: 15px;
+}
+
+h2 {
+  color: #1e293b;
+}
+
+.card {
+  background: white;
+  padding: 15px;
+  margin: 12px auto;
+  border-radius: 12px;
+  max-width: 420px;
+  box-shadow: 0 2px 8px #0002;
+}
+
+button {
+  border: none;
+  border-radius: 10px;
+  padding: 18px;
+  margin: 5px;
+  font-size: 17px;
+  font-weight: bold;
+  color: white;
+  background: #2563eb;
+  min-width: 85px;
+  touch-action: none;
+  user-select: none;
+}
+
+button:active {
+  background: #1d4ed8;
+}
+
+.stop {
+  background: #dc2626;
+  width: 90%;
+}
+
+.mode {
+  background: #059669;
+  width: 43%;
+}
+
+.value {
+  font-size: 22px;
+  font-weight: bold;
+  color: #2563eb;
+}
+
+</style>
+
+</head>
+
+<body>
+
+<h2>ESP32 ROBOT CONTROL</h2>
+
+<div class="card">
+
+<h3>Operating Mode</h3>
+
+<button class="mode" onclick="setMode('AUTO')">
+AUTO MODE
+</button>
+
+<button class="mode" onclick="setMode('MANUAL')">
+MANUAL MODE
+</button>
+
+<p id="mode">Mode: AUTO</p>
+
+</div>
+
+<div class="card">
+
+<h3>Manual Movement</h3>
+
+<div>
+<button
+onpointerdown="command('F')"
+onpointerup="command('S')"
+onpointerleave="command('S')"
+onpointercancel="command('S')">
+⬆ FORWARD
+</button>
+</div>
+
+<div>
+<button
+onpointerdown="command('L')"
+onpointerup="command('S')"
+onpointerleave="command('S')"
+onpointercancel="command('S')">
+⬅ LEFT
+</button>
+
+<button class="stop" onclick="command('S')">
+STOP
+</button>
+
+<button
+onpointerdown="command('R')"
+onpointerup="command('S')"
+onpointerleave="command('S')"
+onpointercancel="command('S')">
+RIGHT ➡
+</button>
+</div>
+
+<div>
+<button
+onpointerdown="command('B')"
+onpointerup="command('S')"
+onpointerleave="command('S')"
+onpointercancel="command('S')">
+⬇ BACKWARD
+</button>
+</div>
+
+</div>
+
+<div class="card">
+
+<h3>Servo Scanner</h3>
+
+<button onclick="setServo(30)">SCAN RIGHT</button>
+<button onclick="setServo(90)">CENTER</button>
+<button onclick="setServo(150)">SCAN LEFT</button>
+
+<p>Servo Angle: <span class="value" id="servo">90</span>°</p>
+
+</div>
+
+<div class="card">
+
+<h3>Live Monitoring</h3>
+
+<p>Ultrasonic Distance:</p>
+<p class="value" id="distance">-- cm</p>
+
+<p>Left IR Sensor:</p>
+<p class="value" id="left">--</p>
+
+<p>Right IR Sensor:</p>
+<p class="value" id="right">--</p>
+
+<p>Obstacle Status:</p>
+<p class="value" id="obstacle">--</p>
+
+<p>Wi-Fi Status:</p>
+<p class="value" id="wifi">Connected</p>
+
+</div>
+
+<script>
+
+function setMode(mode) {
+
+  fetch('/mode?m=' + mode);
+
+}
+
+function command(direction) {
+
+  fetch('/cmd?d=' + direction);
+
+}
+
+function setServo(angle) {
+
+  fetch('/servo?a=' + angle);
+
+}
+
+async function updateData() {
+
+  try {
+
+    let response = await fetch('/data');
+    let data = await response.json();
+
+    document.getElementById('mode').innerText =
+      'Mode: ' + data.mode;
+
+    document.getElementById('distance').innerText =
+      data.distance < 0 ? 'No echo' : data.distance + ' cm';
+
+    document.getElementById('left').innerText =
+      data.left == 0 ? 'LOW' : 'HIGH';
+
+    document.getElementById('right').innerText =
+      data.right == 0 ? 'LOW' : 'HIGH';
+
+    document.getElementById('servo').innerText =
+      data.servo;
+
+    document.getElementById('obstacle').innerText =
+      data.obstacle ? 'DETECTED' : 'CLEAR';
+
+  }
+
+  catch(error) {
+
+    document.getElementById('wifi').innerText =
+      'Connection lost';
+
+  }
+
+}
+
+setInterval(updateData, 400);
+
+updateData();
+
+</script>
+
+</body>
+</html>
+
+)rawliteral";
+
+// =====================================
+// WEB SERVER ROUTES
+// =====================================
+
+void setupWebServer() {
+
+  server.on("/", HTTP_GET, []() {
+
+    server.send_P(200, "text/html", webpage);
+
+  });
+
+  server.on("/mode", HTTP_GET, []() {
+
+    String requestedMode = server.arg("m");
+
+    if (requestedMode == "AUTO") {
+
+      robotMode = "AUTO";
+      manualCommand = 'S';
+
+      stopMotors();
+
+    }
+
+    else if (requestedMode == "MANUAL") {
+
+      robotMode = "MANUAL";
+      manualCommand = 'S';
+
+      lastManualCommand = millis();
+
+      stopMotors();
+
+    }
+
+    server.send(200, "text/plain", "OK");
+
+  });
+
+  server.on("/cmd", HTTP_GET, []() {
+
+    if (robotMode != "MANUAL") {
+
+      server.send(403, "text/plain", "Manual mode required");
+
+      return;
+    }
+
+    String direction = server.arg("d");
+
+    if (direction.length() > 0) {
+
+      manualCommand = direction.charAt(0);
+
+      lastManualCommand = millis();
+
+    }
+
+    server.send(200, "text/plain", "OK");
+
+  });
+
+  server.on("/servo", HTTP_GET, []() {
+
+    int angle = server.arg("a").toInt();
+
+    if (robotMode == "MANUAL") {
+
+      setServo(angle);
+
+    }
+
+    server.send(200, "text/plain", "OK");
+
+  });
+
+  server.on("/data", HTTP_GET, []() {
+
+    String json = "{";
+
+    json += "\"mode\":\"" + robotMode + "\",";
+    json += "\"distance\":" + String(distance) + ",";
+    json += "\"left\":" + String(leftSensor) + ",";
+    json += "\"right\":" + String(rightSensor) + ",";
+    json += "\"servo\":" + String(servoAngle) + ",";
+    json += "\"obstacle\":";
+    json += (obstacleDetected ? "true" : "false");
+
+    json += "}";
+
+    server.send(200, "application/json", json);
+
+  });
+
+  server.begin();
+
+}
+
+// =====================================
+// SETUP
+// =====================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(LEFT_IR, INPUT);
+  pinMode(RIGHT_IR, INPUT);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
+
+  analogWrite(ENA, 0);
+  analogWrite(ENB, 0);
+
+  scanner.setPeriodHertz(50);
+  scanner.attach(SERVO_PIN, 500, 2400);
+
+  setServo(90);
+
+  stopMotors();
+
+  // Start Wi-Fi access point
+  WiFi.mode(WIFI_AP);
+
+  WiFi.softAP(ssid, password);
+
+  Serial.println();
+  Serial.println("ROBOT WIFI STARTED");
+  Serial.print("Connect to: ");
+  Serial.println(ssid);
+
+  Serial.print("Open webpage: http://");
+  Serial.println(WiFi.softAPIP());
+
+  setupWebServer();
+
+  Serial.println("Robot Ready!");
+
+}
+
+// =====================================
+// MAIN LOOP
+// =====================================
+
+void loop() {
+
+  server.handleClient();
+
+  updateSensors();
+
+  if (robotMode == "AUTO") {
+
+    automaticMode();
+
+  }
+
+  else {
+
+    manualMode();
+
+  }
+
+  delay(5);
+
+}
