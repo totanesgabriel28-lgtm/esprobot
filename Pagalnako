@@ -59,14 +59,14 @@ Servo scanner;
 // =====================================================
 
 // Slower speed = better line-following accuracy
-int motorSpeed = 105;
-int turnSpeed = 100;
+int motorSpeed = 70;
+int turnSpeed = 70;
 
 // Obstacle distance in centimeters
 int obstacleDistance = 15;
 
 // Reverse distance/time
-int reverseTime = 700;
+int reverseTime = 500;
 
 // Time for turning around obstacle
 int obstacleTurnTime = 400;
