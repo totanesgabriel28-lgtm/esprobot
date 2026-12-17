@@ -1,0 +1,328 @@
+
+#include <ESP32Servo.h>
+
+// ===============================
+// IR SENSOR PINS
+// ===============================
+#define LEFT_IR 34
+#define RIGHT_IR 35
+
+// ===============================
+// ULTRASONIC SENSOR PINS
+// ===============================
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+
+// ===============================
+// SERVO MOTOR
+// ===============================
+#define SERVO_PIN 19
+
+Servo scanner;
+
+// ===============================
+// L298N MOTOR DRIVER PINS
+// ===============================
+#define IN1 26
+#define IN2 27
+#define IN3 14
+#define IN4 12
+
+#define ENA 25
+#define ENB 13
+
+// ===============================
+// SETTINGS
+// ===============================
+
+#define BLACK LOW
+
+// Individual wheel speeds
+int leftMotorSpeed = 70;
+int rightMotorSpeed = 70;
+
+// Individual turning speeds
+int leftTurnSpeed = 40;
+int rightTurnSpeed = 40;
+
+int obstacleDistance = 25;
+
+int leftDistance;
+int rightDistance;
+
+// ===============================
+// MOTOR CONTROL
+// ===============================
+
+void moveForward() {
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+  analogWrite(ENA, leftMotorSpeed);
+  analogWrite(ENB, rightMotorSpeed);
+}
+
+void moveBackward() {
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+
+  analogWrite(ENA, leftMotorSpeed);
+  analogWrite(ENB, rightMotorSpeed);
+}
+
+void turnLeft() {
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+  analogWrite(ENA, leftTurnSpeed);
+  analogWrite(ENB, rightTurnSpeed);
+}
+
+void turnRight() {
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+
+  analogWrite(ENA, leftTurnSpeed);
+  analogWrite(ENB, rightTurnSpeed);
+}
+
+void stopMotors() {
+
+  analogWrite(ENA, 0);
+  analogWrite(ENB, 0);
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+}
+
+// ===============================
+// ULTRASONIC DISTANCE
+// ===============================
+
+int getDistance() {
+
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  unsigned long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+
+  if (duration == 0) {
+    return -1;
+  }
+
+  return (int)(duration * 0.0343 / 2);
+}
+
+// ===============================
+// SERVO SCANNING
+// ===============================
+
+int scanDirection(int angle) {
+
+  scanner.write(angle);
+  delay(500);
+
+  return getDistance();
+}
+
+// ===============================
+// OBSTACLE AVOIDANCE
+// ===============================
+
+void avoidObstacle() {
+
+  stopMotors();
+  delay(300);
+
+  Serial.println("Scanning surroundings...");
+
+  // Scan left
+  leftDistance = scanDirection(150);
+
+  Serial.print("Left: ");
+  Serial.println(leftDistance);
+
+  // Scan right
+  rightDistance = scanDirection(30);
+
+  Serial.print("Right: ");
+  Serial.println(rightDistance);
+
+  // Return servo to center
+  scanner.write(90);
+  delay(300);
+
+  // Reverse slightly
+  moveBackward();
+  delay(350);
+
+  stopMotors();
+  delay(200);
+
+  // Handle invalid readings
+  if (leftDistance < 0) leftDistance = 0;
+  if (rightDistance < 0) rightDistance = 0;
+
+  // Choose clearer direction
+  if (leftDistance > rightDistance &&
+      leftDistance > obstacleDistance) {
+
+    Serial.println("Turning LEFT");
+
+    turnLeft();
+    delay(550);
+
+  }
+
+  else if (rightDistance > obstacleDistance) {
+
+    Serial.println("Turning RIGHT");
+
+    turnRight();
+    delay(550);
+
+  }
+
+  else {
+
+    Serial.println("No clear direction!");
+
+    stopMotors();
+    return;
+  }
+
+  stopMotors();
+  delay(200);
+
+  scanner.write(90);
+}
+
+// ===============================
+// SETUP
+// ===============================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(LEFT_IR, INPUT);
+  pinMode(RIGHT_IR, INPUT);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
+
+  // Initialize servo
+  scanner.setPeriodHertz(50);
+  scanner.attach(SERVO_PIN, 500, 2400);
+  scanner.write(90);
+
+  stopMotors();
+
+  Serial.println("==========================");
+  Serial.println("ESP32 ROBOT READY!");
+  Serial.println("Line Following + Obstacle Avoidance");
+  Serial.println("Individual Motor Calibration");
+  Serial.println("==========================");
+
+  delay(1000);
+}
+
+// ===============================
+// MAIN PROGRAM
+// ===============================
+
+void loop() {
+
+  // Check front distance
+  scanner.write(90);
+  delay(150);
+
+  int distance = getDistance();
+
+  Serial.print("Front Distance: ");
+  Serial.println(distance);
+
+  // Obstacle detection
+  if (distance > 0 &&
+      distance <= obstacleDistance) {
+
+    Serial.println("OBSTACLE DETECTED!");
+
+    avoidObstacle();
+    return;
+  }
+
+  // Read IR sensors
+  int leftSensor = digitalRead(LEFT_IR);
+  int rightSensor = digitalRead(RIGHT_IR);
+
+  Serial.print("Left IR: ");
+  Serial.print(leftSensor);
+
+  Serial.print(" | Right IR: ");
+  Serial.println(rightSensor);
+
+  // ===============================
+  // LINE FOLLOWING
+  // ===============================
+
+  if (leftSensor == BLACK &&
+      rightSensor == BLACK) {
+
+    // Both sensors detect black
+    moveForward();
+  }
+
+  else if (leftSensor == BLACK &&
+           rightSensor != BLACK) {
+
+    // Turn left
+    turnLeft();
+  }
+
+  else if (leftSensor != BLACK &&
+           rightSensor == BLACK) {
+
+    // Turn right
+    turnRight();
+  }
+
+  else {
+
+    // Both sensors detect white
+    stopMotors();
+  }
+
+  delay(10);
+}
