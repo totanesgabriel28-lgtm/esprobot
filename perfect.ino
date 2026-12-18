@@ -41,8 +41,8 @@ Servo scanner;
 // =====================================================
 
 // Line following speed (slow = accurate)
-int motorSpeed = 70;
-int turnSpeed = 70;
+int motorSpeed = 60;
+int turnSpeed = 60;
 
 // Speed used while avoiding an obstacle (a bit higher so the wheels
 // do not stall during reverse / pivot)
